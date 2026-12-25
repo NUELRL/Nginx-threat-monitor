@@ -12,14 +12,14 @@ class TrafficMonitor:
         r'(?P<path>\S+) \S+" (?P<status>\d{3})'
     )
 
-    def __init__(self, config):
+    def __init__(self, config, firewall=None, alerts=None):
         self.config = config
         self.requests = deque()
-        self.firewall = FirewallManager(config)
-        self.alerts = EmailAlertManager(config)
+        self.firewall = firewall if firewall is not None else FirewallManager(config)
+        self.alerts = alerts if alerts is not None else EmailAlertManager(config)
 
     def calculate_risk(self, total_requests, current_ip_count,
-                       current_endpoint_count, total_errors):
+                       current_endpoint_count, current_ip_errors):
         risk_score = 0
         reasons = []
         rules = (
@@ -29,8 +29,8 @@ class TrafficMonitor:
              "High request rate from one IP"),
             (current_endpoint_count > self.config.ENDPOINT_THRESHOLD, 20,
              "Repeated endpoint requests"),
-            (total_errors > self.config.ERROR_THRESHOLD, 20,
-             "High HTTP error activity"),
+            (current_ip_errors > self.config.ERROR_THRESHOLD, 20,
+             "High HTTP error activity from this IP"),
         )
         for matches, points, reason in rules:
             if matches:
@@ -83,18 +83,19 @@ class TrafficMonitor:
 
         ip_counts = defaultdict(int)
         endpoint_counts = defaultdict(int)
-        total_errors = 0
+        current_ip_errors = 0
         for _, request_ip, request_path, request_status in self.requests:
             ip_counts[request_ip] += 1
             endpoint_counts[request_path] += 1
-            if request_status >= 400:
-                total_errors += 1
+            if request_ip == ip and request_status >= 400:
+                current_ip_errors += 1
 
         total_requests = len(self.requests)
         current_ip_count = ip_counts[ip]
         current_endpoint_count = endpoint_counts[path]
         risk_score, reasons = self.calculate_risk(
-            total_requests, current_ip_count, current_endpoint_count, total_errors
+            total_requests, current_ip_count, current_endpoint_count,
+            current_ip_errors
         )
         print("\n" + "=" * 50)
         print(f"NEW REQUEST\nIP: {ip}\nMethod: {method}\nPath: {path}\nStatus: {status}")
@@ -102,7 +103,7 @@ class TrafficMonitor:
         print(f"Total requests in last {self.config.WINDOW_SIZE}s: {total_requests}")
         print(f"Requests from this IP: {current_ip_count}")
         print(f"Requests to this endpoint: {current_endpoint_count}")
-        print(f"HTTP errors: {total_errors}\n\nRISK SCORE: {risk_score}")
+        print(f"HTTP errors from this IP: {current_ip_errors}\n\nRISK SCORE: {risk_score}")
 
         if risk_score >= self.config.HIGH_RISK_SCORE:
             self.handle_high_risk(
