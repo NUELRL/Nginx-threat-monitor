@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+alerts.log
+bans.log
+bans.json
+.env
