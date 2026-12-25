@@ -95,5 +95,56 @@ class FalseBanTests(unittest.TestCase):
             )
 
 
+class RunningCounterTests(unittest.TestCase):
+    def test_counters_match_window_and_expire_old_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+            entries = [
+                (0, "198.51.100.10", "/a", 200),
+                (10, "198.51.100.10", "/b", 500),
+                (20, "198.51.100.20", "/a", 404),
+                (61, "198.51.100.20", "/c", 200),
+            ]
+
+            for index, (now, ip, path, status) in enumerate(entries):
+                line = f'{ip} - - [x] "GET {path} HTTP/1.1" {status} 0'
+                with contextlib.redirect_stdout(io.StringIO()):
+                    monitor.process_line(line, now=now)
+                active = [
+                    entry for entry in entries[:index + 1]
+                    if now - entry[0] <= config.WINDOW_SIZE
+                ]
+                expected_ips = {}
+                expected_endpoints = {}
+                expected_errors = {}
+                for _, request_ip, request_path, request_status in active:
+                    expected_ips[request_ip] = expected_ips.get(request_ip, 0) + 1
+                    expected_endpoints[request_path] = (
+                        expected_endpoints.get(request_path, 0) + 1
+                    )
+                    if request_status >= 400:
+                        expected_errors[request_ip] = (
+                            expected_errors.get(request_ip, 0) + 1
+                        )
+
+                self.assertEqual(dict(monitor.ip_counts), expected_ips)
+                self.assertEqual(dict(monitor.endpoint_counts), expected_endpoints)
+                self.assertEqual(dict(monitor.error_counts), expected_errors)
+                self.assertEqual(len(monitor.requests), len(active))
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                monitor.process_line(
+                    '198.51.100.30 - - [x] "GET /last HTTP/1.1" 200 0',
+                    now=122,
+                )
+            self.assertEqual(dict(monitor.ip_counts), {"198.51.100.30": 1})
+            self.assertEqual(dict(monitor.endpoint_counts), {"/last": 1})
+            self.assertEqual(dict(monitor.error_counts), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 import re
 import time
-from collections import defaultdict, deque
+from collections import Counter, deque
 
 from email_alert_manager import EmailAlertManager
 from firewall_manager import FirewallManager
@@ -15,6 +15,9 @@ class TrafficMonitor:
     def __init__(self, config, firewall=None, alerts=None):
         self.config = config
         self.requests = deque()
+        self.ip_counts = Counter()
+        self.endpoint_counts = Counter()
+        self.error_counts = Counter()
         self.firewall = firewall if firewall is not None else FirewallManager(config)
         self.alerts = alerts if alerts is not None else EmailAlertManager(config)
 
@@ -68,7 +71,22 @@ class TrafficMonitor:
                             (time.time() - self.alerts.last_alert_time))
             print(f"Alert cooldown active. Next email available in {remaining}s.")
 
-    def process_line(self, line):
+    def _expire_requests(self, now):
+        while self.requests and now - self.requests[0][0] > self.config.WINDOW_SIZE:
+            _, ip, path, status = self.requests.popleft()
+            self.ip_counts[ip] -= 1
+            self.endpoint_counts[path] -= 1
+            if status >= 400:
+                self.error_counts[ip] -= 1
+            for counter, key in (
+                (self.ip_counts, ip),
+                (self.endpoint_counts, path),
+                (self.error_counts, ip),
+            ):
+                if counter.get(key) == 0:
+                    del counter[key]
+
+    def process_line(self, line, now=None):
         match = self.LOG_PATTERN.search(line)
         if not match:
             return
@@ -76,23 +94,19 @@ class TrafficMonitor:
         method = match.group("method")
         path = match.group("path")
         status = int(match.group("status"))
-        now = time.time()
+        if now is None:
+            now = time.time()
+        self._expire_requests(now)
         self.requests.append((now, ip, path, status))
-        while self.requests and now - self.requests[0][0] > self.config.WINDOW_SIZE:
-            self.requests.popleft()
-
-        ip_counts = defaultdict(int)
-        endpoint_counts = defaultdict(int)
-        current_ip_errors = 0
-        for _, request_ip, request_path, request_status in self.requests:
-            ip_counts[request_ip] += 1
-            endpoint_counts[request_path] += 1
-            if request_ip == ip and request_status >= 400:
-                current_ip_errors += 1
+        self.ip_counts[ip] += 1
+        self.endpoint_counts[path] += 1
+        if status >= 400:
+            self.error_counts[ip] += 1
 
         total_requests = len(self.requests)
-        current_ip_count = ip_counts[ip]
-        current_endpoint_count = endpoint_counts[path]
+        current_ip_count = self.ip_counts[ip]
+        current_endpoint_count = self.endpoint_counts[path]
+        current_ip_errors = self.error_counts[ip]
         risk_score, reasons = self.calculate_risk(
             total_requests, current_ip_count, current_endpoint_count,
             current_ip_errors
