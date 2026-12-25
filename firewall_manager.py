@@ -30,6 +30,14 @@ class FirewallManager:
             return None
 
     @staticmethod
+    def _valid_ipv4(ip):
+        try:
+            address = ipaddress.ip_address(ip)
+            return address.version == 4
+        except ValueError:
+            return False
+
+    @staticmethod
     def _valid_public_ipv4(ip):
         try:
             address = ipaddress.ip_address(ip)
@@ -126,7 +134,7 @@ class FirewallManager:
 
     def ensure_allowlist_rules(self):
         for ip in self.config.ALLOWLIST:
-            if not self._valid_public_ipv4(ip):
+            if not self._valid_ipv4(ip):
                 raise ValueError(f"Invalid allowlist IPv4: {ip}")
             if self._iptables_check(ip, "RETURN").returncode != 0:
                 if self._try_run(["-I", self.config.CHAIN_NAME, "1", "-s", ip, "-j", "RETURN"]):

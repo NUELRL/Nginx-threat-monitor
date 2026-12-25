@@ -24,5 +24,9 @@ class Config:
     BAN_RATE_WINDOW = 60
     IPTABLES = "/usr/sbin/iptables"
     CHAIN_NAME = "DDOS_MONITOR"
-    ALLOWLIST = {""}
+    ALLOWLIST = {
+        ip.strip()
+        for ip in os.getenv("DDOS_MONITOR_ALLOWLIST", "").split(",")
+        if ip.strip()
+    }
     COMMAND_TIMEOUT = 5
