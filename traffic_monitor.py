@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from collections import Counter, deque
@@ -131,6 +132,25 @@ class TrafficMonitor:
         else:
             print("STATUS:  NORMAL")
 
+    def _check_log_rotation(self, log_file, file_identity):
+        try:
+            path_stat = os.stat(self.config.LOG_FILE)
+        except FileNotFoundError:
+            return log_file, file_identity
+
+        current_identity = (path_stat.st_dev, path_stat.st_ino)
+        if (current_identity == file_identity and
+                path_stat.st_size >= log_file.tell()):
+            return log_file, file_identity
+
+        try:
+            replacement = open(self.config.LOG_FILE, "r")
+        except FileNotFoundError:
+            return log_file, file_identity
+        log_file.close()
+        print(f"Log rotation detected; reopened {self.config.LOG_FILE} from start.")
+        return replacement, current_identity
+
     def run(self):
         if not self.firewall.setup_chain():
             print(" Firewall setup failed. Monitor will not start.")
@@ -146,12 +166,24 @@ class TrafficMonitor:
         print(f"Allowlisted IPs: {self.config.ALLOWLIST}")
         print(f"Active bans restored: {len(self.firewall.active_bans)}")
         print("\nMonitoring started...\n")
-        with open(self.config.LOG_FILE, "r") as log_file:
+        log_file = open(self.config.LOG_FILE, "r")
+        try:
             log_file.seek(0, 2)
+            file_stat = os.fstat(log_file.fileno())
+            file_identity = (file_stat.st_dev, file_stat.st_ino)
+            last_rotation_check = time.monotonic()
             while True:
                 self.firewall.check_expired_bans()
                 line = log_file.readline()
                 if not line:
+                    now = time.monotonic()
+                    if now - last_rotation_check >= 1:
+                        log_file, file_identity = self._check_log_rotation(
+                            log_file, file_identity
+                        )
+                        last_rotation_check = now
                     time.sleep(0.1)
                     continue
                 self.process_line(line)
+        finally:
+            log_file.close()

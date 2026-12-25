@@ -146,5 +146,63 @@ class RunningCounterTests(unittest.TestCase):
             self.assertEqual(dict(monitor.error_counts), {})
 
 
+class LogRotationTests(unittest.TestCase):
+    def test_reopens_recreated_log_from_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "access.log")
+            replacement_path = os.path.join(directory, "replacement.log")
+            with open(path, "w") as log_file:
+                log_file.write("old log contents\n")
+            with open(replacement_path, "w") as log_file:
+                log_file.write(
+                    '198.51.100.30 - - [x] "GET /new HTTP/1.1" 200 0\n'
+                )
+            config = Config()
+            config.LOG_FILE = path
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+            old_file = open(path, "r")
+            old_file.seek(0, 2)
+            old_stat = os.fstat(old_file.fileno())
+            old_identity = (old_stat.st_dev, old_stat.st_ino)
+
+            if os.name == "nt":
+                original_stat = os.stat
+                original_open = open
+
+                def stat_side_effect(candidate, *args, **kwargs):
+                    if candidate == path:
+                        return original_stat(replacement_path)
+                    return original_stat(candidate, *args, **kwargs)
+
+                def open_side_effect(candidate, *args, **kwargs):
+                    if candidate == path:
+                        return original_open(replacement_path, *args, **kwargs)
+                    return original_open(candidate, *args, **kwargs)
+
+                with mock.patch(
+                    "traffic_monitor.os.stat", side_effect=stat_side_effect
+                ), mock.patch("builtins.open", side_effect=open_side_effect):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        replacement, _ = monitor._check_log_rotation(
+                            old_file, old_identity
+                        )
+            else:
+                os.replace(path, path + ".1")
+                with open(path, "w") as log_file:
+                    log_file.write(
+                        '198.51.100.30 - - [x] "GET /new HTTP/1.1" 200 0\n'
+                    )
+                with contextlib.redirect_stdout(io.StringIO()):
+                    replacement, _ = monitor._check_log_rotation(
+                        old_file, old_identity
+                    )
+
+            self.assertTrue(old_file.closed)
+            self.assertTrue(replacement.readline().endswith("/new HTTP/1.1\" 200 0\n"))
+            replacement.close()
+
+
 if __name__ == "__main__":
     unittest.main()
