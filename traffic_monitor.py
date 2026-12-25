@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import traceback
 from collections import Counter, deque
 
 from email_alert_manager import EmailAlertManager
@@ -184,6 +185,11 @@ class TrafficMonitor:
                         last_rotation_check = now
                     time.sleep(0.1)
                     continue
-                self.process_line(line)
+                try:
+                    self.process_line(line)
+                except Exception:
+                    traceback.print_exc()
+        except KeyboardInterrupt:
+            print("\nMonitoring stopped.")
         finally:
             log_file.close()

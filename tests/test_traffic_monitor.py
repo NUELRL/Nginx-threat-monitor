@@ -2,6 +2,7 @@ import contextlib
 import importlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -24,6 +25,9 @@ class FakeFirewall:
 
     def check_expired_bans(self):
         pass
+
+    def setup_chain(self):
+        return True
 
 
 class FakeAlerts:
@@ -202,6 +206,116 @@ class LogRotationTests(unittest.TestCase):
             self.assertTrue(old_file.closed)
             self.assertTrue(replacement.readline().endswith("/new HTTP/1.1\" 200 0\n"))
             replacement.close()
+
+
+class ResilienceTests(unittest.TestCase):
+    def test_garbage_line_is_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+
+            monitor.process_line("not an access log line", now=10)
+
+            self.assertEqual(len(monitor.requests), 0)
+            self.assertEqual(dict(monitor.ip_counts), {})
+
+    def test_iptables_check_failures_prevent_banning(self):
+        for failure in (
+            subprocess.TimeoutExpired("iptables", 5),
+            OSError("iptables unavailable"),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                with tempfile.TemporaryDirectory() as directory:
+                    config = Config()
+                    config.BAN_STATE_FILE = os.path.join(directory, "bans.json")
+                    firewall = FirewallManager(config)
+                    with mock.patch(
+                        "firewall_manager.subprocess.run", side_effect=failure
+                    ):
+                        self.assertFalse(firewall.ban_ip("8.8.8.8"))
+
+    def test_chain_listing_timeout_fails_setup_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.BAN_STATE_FILE = os.path.join(directory, "bans.json")
+            firewall = FirewallManager(config)
+
+            with mock.patch(
+                "firewall_manager.subprocess.run",
+                side_effect=subprocess.TimeoutExpired("iptables", 5),
+            ):
+                self.assertFalse(firewall.setup_chain())
+
+    def test_input_listing_timeout_fails_setup_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.BAN_STATE_FILE = os.path.join(directory, "bans.json")
+            firewall = FirewallManager(config)
+            chain_exists = subprocess.CompletedProcess(
+                [], 0, stdout="", stderr=""
+            )
+
+            with mock.patch(
+                "firewall_manager.subprocess.run",
+                side_effect=[
+                    chain_exists,
+                    subprocess.TimeoutExpired("iptables", 5),
+                ],
+            ):
+                self.assertFalse(firewall.setup_chain())
+
+    def test_iptables_commands_use_noninteractive_sudo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.BAN_STATE_FILE = os.path.join(directory, "bans.json")
+            firewall = FirewallManager(config)
+            result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+            with mock.patch(
+                "firewall_manager.subprocess.run", return_value=result
+            ) as run:
+                firewall._iptables_check("8.8.8.8")
+
+            self.assertEqual(run.call_args.args[0][:2], ["sudo", "-n"])
+
+    def test_monitor_continues_after_line_error_and_handles_interrupt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "access.log")
+            with open(path, "w"):
+                pass
+            config = Config()
+            config.LOG_FILE = path
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+            monitor.process_line = mock.Mock(
+                side_effect=[ValueError("bad line"), None]
+            )
+            sleep_count = 0
+
+            def append_lines_then_interrupt(_):
+                nonlocal sleep_count
+                sleep_count += 1
+                if sleep_count == 1:
+                    with open(path, "a") as log_file:
+                        log_file.write("bad input\nsecond input\n")
+                else:
+                    raise KeyboardInterrupt()
+
+            output = io.StringIO()
+            errors = io.StringIO()
+            with mock.patch(
+                "traffic_monitor.time.sleep",
+                side_effect=append_lines_then_interrupt,
+            ), contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                monitor.run()
+
+            self.assertEqual(monitor.process_line.call_count, 2)
+            self.assertIn("ValueError: bad line", errors.getvalue())
+            self.assertIn("Monitoring stopped.", output.getvalue())
 
 
 if __name__ == "__main__":

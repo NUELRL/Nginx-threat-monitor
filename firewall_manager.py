@@ -15,16 +15,16 @@ class FirewallManager:
         self.ban_timestamps = deque()
         self.load_state()
 
-    def _run(self, arguments):
+    def _run(self, arguments, check=True):
         return subprocess.run(
-            ["sudo", self.config.IPTABLES] + arguments,
-            check=True, capture_output=True, text=True,
+            ["sudo", "-n", self.config.IPTABLES] + arguments,
+            check=check, capture_output=True, text=True,
             timeout=self.config.COMMAND_TIMEOUT
         )
 
-    def _try_run(self, arguments):
+    def _try_run(self, arguments, check=True):
         try:
-            return self._run(arguments)
+            return self._run(arguments, check=check)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
             print(f" iptables command failed: {error}")
             return None
@@ -99,30 +99,32 @@ class FirewallManager:
             print(f" Failed to load ban state: {error}")
 
     def _iptables_check(self, ip, target="DROP"):
-        return subprocess.run(
-            ["sudo", self.config.IPTABLES, "-C", self.config.CHAIN_NAME,
-             "-s", ip, "-j", target],
-            capture_output=True, text=True, timeout=self.config.COMMAND_TIMEOUT
+        result = self._try_run(
+            ["-C", self.config.CHAIN_NAME, "-s", ip, "-j", target],
+            check=False,
         )
+        if result is not None and result.returncode not in (0, 1):
+            print(f" iptables rule check failed: {result.stderr}")
+            return None
+        return result
 
     def setup_chain(self):
-        result = subprocess.run(
-            ["sudo", self.config.IPTABLES, "-L", self.config.CHAIN_NAME, "-n"],
-            capture_output=True, text=True, timeout=self.config.COMMAND_TIMEOUT
+        result = self._try_run(
+            ["-L", self.config.CHAIN_NAME, "-n"], check=False
         )
+        if result is None or result.returncode not in (0, 1):
+            print(f" Unable to inspect {self.config.CHAIN_NAME}")
+            return False
         if result.returncode != 0:
             if self._try_run(["-N", self.config.CHAIN_NAME]) is None:
                 print(f" Unable to create {self.config.CHAIN_NAME}")
                 return False
             print(f"Created iptables chain: {self.config.CHAIN_NAME}")
-        try:
-            input_rules = subprocess.run(
-                ["sudo", self.config.IPTABLES, "-S", "INPUT"], check=True,
-                capture_output=True, text=True, timeout=self.config.COMMAND_TIMEOUT
-            ).stdout
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
-            print(f" Unable to inspect INPUT chain: {error}")
+        input_result = self._try_run(["-S", "INPUT"])
+        if input_result is None:
+            print(" Unable to inspect INPUT chain")
             return False
+        input_rules = input_result.stdout
         if f"-A INPUT -j {self.config.CHAIN_NAME}" not in input_rules:
             if self._try_run(["-I", "INPUT", "1", "-j", self.config.CHAIN_NAME]) is None:
                 return False
@@ -136,7 +138,10 @@ class FirewallManager:
         for ip in self.config.ALLOWLIST:
             if not self._valid_ipv4(ip):
                 raise ValueError(f"Invalid allowlist IPv4: {ip}")
-            if self._iptables_check(ip, "RETURN").returncode != 0:
+            check = self._iptables_check(ip, "RETURN")
+            if check is None:
+                continue
+            if check.returncode != 0:
                 if self._try_run(["-I", self.config.CHAIN_NAME, "1", "-s", ip, "-j", "RETURN"]):
                     print(f"Allowlisted IP: {ip}")
 
@@ -147,7 +152,10 @@ class FirewallManager:
             if expiry_time <= now:
                 self.active_bans.pop(ip, None)
                 continue
-            if self._iptables_check(ip).returncode != 0:
+            check = self._iptables_check(ip)
+            if check is None:
+                continue
+            if check.returncode != 0:
                 if self._try_run(["-A", self.config.CHAIN_NAME, "-s", ip, "-j", "DROP"]):
                     restored += 1
         self.save_state()
@@ -175,7 +183,10 @@ class FirewallManager:
         if not self.can_create_ban():
             print("Ban rate limit reached. No new ban created.")
             return False
-        if self._iptables_check(ip).returncode != 0:
+        check = self._iptables_check(ip)
+        if check is None:
+            return False
+        if check.returncode != 0:
             if self._try_run(["-A", self.config.CHAIN_NAME, "-s", ip, "-j", "DROP"]) is None:
                 return False
         self.active_bans[ip] = time.time() + self.config.BAN_DURATION
@@ -186,7 +197,10 @@ class FirewallManager:
         return True
 
     def unban_ip(self, ip):
-        if self._iptables_check(ip).returncode == 0:
+        check = self._iptables_check(ip)
+        if check is None:
+            return False
+        if check.returncode == 0:
             if self._try_run(["-D", self.config.CHAIN_NAME, "-s", ip, "-j", "DROP"]) is None:
                 return False
         self.active_bans.pop(ip, None)
