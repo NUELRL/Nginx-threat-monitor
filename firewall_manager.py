@@ -103,7 +103,9 @@ class FirewallManager:
             ["-C", self.config.CHAIN_NAME, "-s", ip, "-j", target],
             check=False,
         )
-        if result is not None and result.returncode not in (0, 1):
+        if (result is not None and
+                (result.returncode not in (0, 1) or
+                 (result.returncode == 1 and result.stderr.strip()))):
             print(f" iptables rule check failed: {result.stderr}")
             return None
         return result
@@ -112,7 +114,14 @@ class FirewallManager:
         result = self._try_run(
             ["-L", self.config.CHAIN_NAME, "-n"], check=False
         )
-        if result is None or result.returncode not in (0, 1):
+        if result is None:
+            print(f" Unable to inspect {self.config.CHAIN_NAME}")
+            return False
+        if result.returncode == 1:
+            if "No chain/target/match by that name" not in (result.stderr or ""):
+                print(f" Unable to inspect {self.config.CHAIN_NAME}")
+                return False
+        elif result.returncode != 0:
             print(f" Unable to inspect {self.config.CHAIN_NAME}")
             return False
         if result.returncode != 0:

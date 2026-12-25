@@ -240,6 +240,23 @@ class ResilienceTests(unittest.TestCase):
                     ):
                         self.assertFalse(firewall.ban_ip("8.8.8.8"))
 
+    def test_permission_denied_check_does_not_guess_rule_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.BAN_STATE_FILE = os.path.join(directory, "bans.json")
+            firewall = FirewallManager(config)
+            permission_denied = subprocess.CompletedProcess(
+                [], 1, stdout="", stderr="sudo: a password is required"
+            )
+
+            with mock.patch(
+                "firewall_manager.subprocess.run",
+                return_value=permission_denied,
+            ) as run:
+                self.assertFalse(firewall.ban_ip("8.8.8.8"))
+
+            run.assert_called_once()
+
     def test_chain_listing_timeout_fails_setup_cleanly(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Config()
