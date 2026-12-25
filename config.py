@@ -15,9 +15,12 @@ class Config:
     HIGH_RISK_SCORE = 60
     SUSPICIOUS_SCORE = 30
     ALERT_COOLDOWN = 60
-    SENDER_EMAIL = ""
-    RECEIVER_EMAIL = ""
+    SENDER_EMAIL = os.getenv("DDOS_MONITOR_SENDER", "")
+    RECEIVER_EMAIL = os.getenv("DDOS_MONITOR_RECEIVER", "")
     APP_PASSWORD = os.getenv("DDOS_MONITOR_APP_PASSWORD")
+    SMTP_HOST = os.getenv("DDOS_MONITOR_SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT = int(os.getenv("DDOS_MONITOR_SMTP_PORT", "465"))
+    VERBOSE = os.getenv("DDOS_MONITOR_VERBOSE") == "1"
     BAN_DURATION = 300
     MAX_ACTIVE_BANS = 100
     MAX_BANS_PER_MINUTE = 20

@@ -62,10 +62,10 @@ class TrafficMonitor:
         for reason in reasons:
             print(f"- {reason}")
         self.firewall.ban_ip(ip, reason="; ".join(reasons))
+        self.write_alert(alert_time, ip, method, path, status,
+                         total_requests, current_ip_count, risk_score, reasons)
+        print("\n Alert saved to alerts.log")
         if self.alerts.can_send():
-            self.write_alert(alert_time, ip, method, path, status,
-                             total_requests, current_ip_count, risk_score, reasons)
-            print("\n Alert saved to alerts.log")
             self.alerts.send(alert_time, ip, method, path, status,
                              total_requests, current_ip_count, risk_score, reasons)
         else:
@@ -99,6 +99,9 @@ class TrafficMonitor:
         if now is None:
             now = time.time()
         self._expire_requests(now)
+        if ip in self.firewall.active_bans:
+            return
+
         self.requests.append((now, ip, path, status))
         self.ip_counts[ip] += 1
         self.endpoint_counts[path] += 1
@@ -113,13 +116,23 @@ class TrafficMonitor:
             total_requests, current_ip_count, current_endpoint_count,
             current_ip_errors
         )
-        print("\n" + "=" * 50)
-        print(f"NEW REQUEST\nIP: {ip}\nMethod: {method}\nPath: {path}\nStatus: {status}")
-        print("\nTRAFFIC ANALYSIS")
-        print(f"Total requests in last {self.config.WINDOW_SIZE}s: {total_requests}")
-        print(f"Requests from this IP: {current_ip_count}")
-        print(f"Requests to this endpoint: {current_endpoint_count}")
-        print(f"HTTP errors from this IP: {current_ip_errors}\n\nRISK SCORE: {risk_score}")
+        if self.config.VERBOSE:
+            print("\n" + "=" * 50)
+            print(
+                f"NEW REQUEST\nIP: {ip}\nMethod: {method}\nPath: {path}\n"
+                f"Status: {status}"
+            )
+            print("\nTRAFFIC ANALYSIS")
+            print(
+                f"Total requests in last {self.config.WINDOW_SIZE}s: "
+                f"{total_requests}"
+            )
+            print(f"Requests from this IP: {current_ip_count}")
+            print(f"Requests to this endpoint: {current_endpoint_count}")
+            print(
+                f"HTTP errors from this IP: {current_ip_errors}"
+                f"\n\nRISK SCORE: {risk_score}"
+            )
 
         if risk_score >= self.config.HIGH_RISK_SCORE:
             self.handle_high_risk(
@@ -130,7 +143,7 @@ class TrafficMonitor:
             print("STATUS:  SUSPICIOUS\n\nReasons:")
             for reason in reasons:
                 print(f"- {reason}")
-        else:
+        elif self.config.VERBOSE:
             print("STATUS:  NORMAL")
 
     def _check_log_rotation(self, log_file, file_identity):
@@ -158,7 +171,6 @@ class TrafficMonitor:
             return
         print("=" * 50)
         print("REAL-TIME HTTP TRAFFIC MONITOR")
-        print("PROJECT 2 - DETECT → RESPOND")
         print("=" * 50)
         print(f"Watching: {self.config.LOG_FILE}")
         print(f"Window size: {self.config.WINDOW_SIZE}s")

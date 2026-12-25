@@ -4,11 +4,13 @@ import io
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 import config
 from config import Config
+from email_alert_manager import EmailAlertManager
 from firewall_manager import FirewallManager
 from traffic_monitor import TrafficMonitor
 
@@ -33,11 +35,12 @@ class FakeFirewall:
 class FakeAlerts:
     last_alert_time = 0
 
-    def __init__(self):
+    def __init__(self, send_allowed=True):
         self.alerts = []
+        self.send_allowed = send_allowed
 
     def can_send(self):
-        return True
+        return self.send_allowed
 
     def send(self, *args):
         self.alerts.append(args)
@@ -316,6 +319,255 @@ class ResilienceTests(unittest.TestCase):
             self.assertEqual(monitor.process_line.call_count, 2)
             self.assertIn("ValueError: bad line", errors.getvalue())
             self.assertIn("Monitoring stopped.", output.getvalue())
+
+
+class AlertTests(unittest.TestCase):
+    def test_flood_bans_once_and_sends_one_alert(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            firewall = FakeFirewall()
+            alerts = FakeAlerts()
+            monitor = TrafficMonitor(config, firewall=firewall, alerts=alerts)
+            line = '198.51.100.40 - - [x] "GET /login HTTP/1.1" 200 0'
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                for index in range(60):
+                    monitor.process_line(line, now=index / 10)
+
+            self.assertEqual(len(firewall.ban_calls), 1)
+            self.assertEqual(len(alerts.alerts), 1)
+            self.assertTrue(os.path.exists(config.ALERT_LOG))
+
+    def test_normal_user_is_not_banned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            firewall = FakeFirewall()
+            monitor = TrafficMonitor(
+                config, firewall=firewall, alerts=FakeAlerts()
+            )
+            line = '198.51.100.41 - - [x] "GET /home HTTP/1.1" 200 0'
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                for index in range(10):
+                    monitor.process_line(line, now=index / 10)
+
+            self.assertEqual(firewall.ban_calls, [])
+
+    def test_alert_log_is_written_during_email_cooldown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            alerts = FakeAlerts(send_allowed=False)
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=alerts
+            )
+            line = '198.51.100.42 - - [x] "GET /login HTTP/1.1" 200 0'
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                for index in range(21):
+                    monitor.process_line(line, now=index / 10)
+
+            self.assertTrue(os.path.exists(config.ALERT_LOG))
+            self.assertEqual(alerts.alerts, [])
+
+    def test_active_ban_skips_further_scoring_and_alerting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            firewall = FakeFirewall()
+            firewall.active_bans["198.51.100.43"] = 1
+            alerts = FakeAlerts()
+            monitor = TrafficMonitor(config, firewall=firewall, alerts=alerts)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                for index in range(30):
+                    monitor.process_line(
+                        '198.51.100.43 - - [x] "GET /login HTTP/1.1" 200 0',
+                        now=index / 10,
+                    )
+
+            self.assertEqual(firewall.ban_calls, [])
+            self.assertEqual(alerts.alerts, [])
+            self.assertEqual(len(monitor.requests), 0)
+            self.assertFalse(os.path.exists(config.ALERT_LOG))
+
+    def test_normal_request_output_is_quiet_by_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            config.VERBOSE = False
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                monitor.process_line(
+                    '198.51.100.44 - - [x] "GET /home HTTP/1.1" 200 0',
+                    now=1,
+                )
+
+            self.assertEqual(output.getvalue(), "")
+
+    def test_suspicious_event_prints_when_not_verbose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Config()
+            config.ALERT_LOG = os.path.join(directory, "alerts.log")
+            config.VERBOSE = False
+            monitor = TrafficMonitor(
+                config, firewall=FakeFirewall(), alerts=FakeAlerts()
+            )
+            output = io.StringIO()
+
+            with contextlib.redirect_stdout(output):
+                for index in range(21):
+                    monitor.process_line(
+                        f'198.51.100.47 - - [x] "GET /page-{index} HTTP/1.1" 200 0',
+                        now=index / 10,
+                    )
+
+            self.assertIn("STATUS:  SUSPICIOUS", output.getvalue())
+
+    def test_email_uses_configured_sender_and_smtp_without_blocking(self):
+        config = Config()
+        config.APP_PASSWORD = "test-password"
+        config.SENDER_EMAIL = "sender@example.test"
+        config.RECEIVER_EMAIL = "receiver@example.test"
+        config.SMTP_HOST = "mail.example.test"
+        config.SMTP_PORT = 2525
+        manager = EmailAlertManager(config)
+        smtp_entered = threading.Event()
+        release_smtp = threading.Event()
+        send_returned = threading.Event()
+
+        def blocked_smtp(host, port, timeout):
+            self.assertEqual((host, port), ("mail.example.test", 2525))
+            smtp_entered.set()
+            release_smtp.wait(3)
+            raise OSError("test SMTP failure")
+
+        def send_alert():
+            manager.send(
+                "now", "198.51.100.45", "GET", "/login", 200, 60, 60, 80,
+                ["High request rate from one IP"],
+            )
+            send_returned.set()
+
+        caller = threading.Thread(target=send_alert)
+        try:
+            with mock.patch(
+                "email_alert_manager.smtplib.SMTP_SSL", side_effect=blocked_smtp
+            ):
+                caller.start()
+                self.assertTrue(smtp_entered.wait(1))
+                self.assertTrue(send_returned.wait(1))
+                self.assertFalse(manager.can_send())
+        finally:
+            release_smtp.set()
+            caller.join(2)
+
+        self.assertFalse(caller.is_alive())
+
+    def test_email_subject_has_no_leading_space(self):
+        config = Config()
+        config.APP_PASSWORD = "test-password"
+        config.SENDER_EMAIL = "sender@example.test"
+        config.RECEIVER_EMAIL = "receiver@example.test"
+        config.SMTP_HOST = "mail.example.test"
+        config.SMTP_PORT = 2525
+        manager = EmailAlertManager(config)
+        messages = []
+        smtp_arguments = []
+        test_case = self
+
+        class FakeSMTP:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def login(self, sender, password):
+                self.sender = sender
+                self.password = password
+
+            def send_message(self, message):
+                messages.append(message)
+
+        class InlineThread:
+            def __init__(self, target, daemon):
+                test_case.assertTrue(daemon)
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        def create_smtp(host, port, timeout):
+            smtp_arguments.append((host, port))
+            return FakeSMTP()
+
+        with mock.patch(
+            "email_alert_manager.smtplib.SMTP_SSL", side_effect=create_smtp
+        ), mock.patch(
+            "email_alert_manager.threading.Thread", InlineThread
+        ):
+            manager.send(
+                "now", "198.51.100.46", "GET", "/login", 200, 60, 60, 80, []
+            )
+
+        self.assertEqual(messages[0]["Subject"], "HIGH RISK TRAFFIC DETECTED")
+        self.assertEqual(smtp_arguments, [("mail.example.test", 2525)])
+
+    def test_email_is_skipped_when_required_credentials_are_missing(self):
+        for missing in ("APP_PASSWORD", "SENDER_EMAIL", "RECEIVER_EMAIL"):
+            with self.subTest(missing=missing):
+                config = Config()
+                config.APP_PASSWORD = "test-password"
+                config.SENDER_EMAIL = "sender@example.test"
+                config.RECEIVER_EMAIL = "receiver@example.test"
+                setattr(config, missing, "")
+                manager = EmailAlertManager(config)
+
+                with mock.patch(
+                    "email_alert_manager.threading.Thread"
+                ) as thread_factory:
+                    result = manager.send(
+                        "now", "198.51.100.46", "GET", "/login", 200, 60, 60,
+                        80, [],
+                    )
+
+                self.assertFalse(result)
+                thread_factory.assert_not_called()
+
+    def test_email_configuration_is_read_from_environment(self):
+        original_environment = os.environ.copy()
+        try:
+            values = {
+                "DDOS_MONITOR_SENDER": "sender@example.test",
+                "DDOS_MONITOR_RECEIVER": "receiver@example.test",
+                "DDOS_MONITOR_SMTP_HOST": "mail.example.test",
+                "DDOS_MONITOR_SMTP_PORT": "2525",
+                "DDOS_MONITOR_VERBOSE": "1",
+            }
+            with mock.patch.dict(os.environ, values, clear=True):
+                importlib.reload(config)
+                self.assertEqual(
+                    config.Config.SENDER_EMAIL, values["DDOS_MONITOR_SENDER"]
+                )
+                self.assertEqual(
+                    config.Config.RECEIVER_EMAIL, values["DDOS_MONITOR_RECEIVER"]
+                )
+                self.assertEqual(
+                    config.Config.SMTP_HOST, values["DDOS_MONITOR_SMTP_HOST"]
+                )
+                self.assertEqual(config.Config.SMTP_PORT, 2525)
+                self.assertTrue(config.Config.VERBOSE)
+        finally:
+            os.environ.clear()
+            os.environ.update(original_environment)
+            importlib.reload(config)
 
 
 if __name__ == "__main__":
