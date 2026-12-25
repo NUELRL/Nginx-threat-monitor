@@ -7,6 +7,7 @@ import time
 from collections import deque
 
 
+
 class FirewallManager:
     def __init__(self, config):
         self.config = config
