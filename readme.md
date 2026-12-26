@@ -1,3 +1,7 @@
+
+
+
+
 # Nginx Threat Monitor
 
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
@@ -11,12 +15,21 @@
 ![systemd](https://img.shields.io/badge/systemd-Service-informational?style=for-the-badge&logo=linux&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Learning%20Project-blue?style=for-the-badge)
 
+---
+
+## Live demo
+
+ https://github.com/user-attachments/assets/f3903368-6acd-42a2-b6b4-cd52a1d5cb08
+
+*Demo: a burst of requests from a test IP is scored as high risk, the IP is banned with `iptables`, a Slack alert arrives, and the Grafana panels for requests, bans and active bans update in real time.*
+
+---
 
 ## Why I built this
 
-I know that managed services such as **AWS WAF**, Cloudflare and cloud load balancers already provide mature traffic filtering and can protect applications far better than a small local script. This project is not meant to replace them.
+I know that managed services such as **AWS WAF**, Cloudflare, and cloud load balancers already provide mature traffic filtering and can protect applications far better than a small local script. This project is not meant to replace them.
 
-I built this monitor for learning and testing. I wanted to understand how access-log parsing, sliding time windows, risk scoring, `iptables`, ban state, log rotation, alerting and observability work together, and to experiment with the trade-offs of detecting and blocking suspicious traffic on an Nginx host.
+I built this monitor for learning and testing. I wanted to understand how access-log parsing, sliding time windows, risk scoring, `iptables`, ban state, log rotation, alerting, and observability work together, and to experiment with the trade-offs of detecting and blocking suspicious traffic on an Nginx host.
 
 For a production, internet-facing application, I would still use AWS WAF or another established CDN/WAF as part of a defense-in-depth setup. This project is a practical learning system, and it may be useful for small deployments or controlled environments.
 
@@ -45,7 +58,7 @@ The biggest lesson was not how to run an `iptables` command. It was that **autom
 - What happens after a server restart?
 - What if the detector goes wrong and starts banning everything?
 
-Each of those questions shaped an iteration: the allowlist, the ban limits, the saved state and the automatic expiry.
+Each of those questions shaped an iteration: the allowlist, the ban limits, the saved state, and the automatic expiry.
 
 ---
 
@@ -68,25 +81,6 @@ Each of those questions shaped an iteration: the allowlist, the ban limits, the 
 | **Grafana** | Reads from Prometheus and draws the dashboard |
 | **Slack** | Receives high-risk alerts |
 | **systemd** | Keeps the detector running and restarts it after a reboot |
-
----
-
-## Live demo
-
-
-![Live demo](./images/demo.gif)
-
-*Demo: a burst of requests from a test IP is scored as high risk, the IP is banned with `iptables`, a Slack alert arrives, and the Grafana panels for requests, bans and active bans update in real time.*
-
-| Step | What to show |
-|---|---|
-| 1. Normal traffic | Dashboard with steady requests, status **NORMAL** |
-| 2. Attack burst | The `curl` loop from the Testing section |
-| 3. Detection | Detector output showing **HIGH RISK** |
-| 4. Response | `sudo iptables -L DDOS_MONITOR -n` listing the banned IP |
-| 5. Alert | The Slack message |
-| 6. Dashboard | Request, ban and active-ban panels moving |
-| 7. Recovery | The ban expiring after 5 minutes |
 
 ---
 
