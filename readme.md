@@ -37,6 +37,16 @@ It uses only the Python standard library, so there is nothing extra to install.
 
 ---
 
+## Why I built this
+
+I am aware that managed services such as **AWS WAF**, Cloudflare, and provider load balancers already provide mature traffic filtering and can protect applications much more effectively than a small local script. This project is not intended to replace those services.
+
+I built this monitor for learning and testing: to understand how access-log parsing, sliding time windows, risk scoring, `iptables`, ban state, log rotation, and email alerts work together. The implementation also lets me experiment with the trade-offs of detecting and blocking suspicious traffic from a Nginx host.
+
+For production internet-facing applications, I would still use AWS WAF or another established CDN/WAF and edge security service. This project is a practical learning system and may be useful for smaller deployments or controlled environments.
+
+---
+
 ## How it works
 
 ```text
