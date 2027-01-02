@@ -380,3 +380,30 @@ Other ideas:
 - Why safety limits matter for any tool that blocks traffic automatically
 - How the metrics pipeline fits together: an exporter, Prometheus and Grafana
 - That you don't just build systems that work. **You build systems you can observe.**
+
+---
+
+## Roadmap 
+
+### IP geolocation
+
+- [ ] Integrate MaxMind GeoLite2 to identify the approximate country and city of suspicious IP addresses where data is available.
+- [ ] Retrieve ISP and ASN information where available, and associate geolocation details with detected security events.
+- [ ] Cache lookups and exclude private, loopback and reserved IP addresses from geolocation.
+- [ ] Document GeoLite2 database updates and licensing requirements.
+
+### Dockerization
+
+- [ ] Create a production-oriented Dockerfile and add a `.dockerignore` file.
+- [ ] Separate production and development dependencies, and configure the application through environment variables.
+- [ ] Define how application logs and persistent state are handled.
+- [ ] Apply container security best practices, including least privilege.
+- [ ] Verify container operation with the required Nginx log and firewall integrations.
+
+### Automated testing and CI/CD
+
+- [ ] Expand unit tests using pytest and add integration tests for log parsing, threat detection and risk scoring.
+- [ ] Mock firewall operations in automated tests.
+- [ ] Add Python linting and formatting checks using Ruff.
+- [ ] Create a GitHub Actions workflow that runs automated checks on pushes and pull requests.
+- [ ] Build the Docker image in CI and verify successful image builds and test execution.
