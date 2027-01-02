@@ -9,6 +9,14 @@
 
 A Python service that tails the Nginx access log, scores traffic over a 60-second sliding window, temporarily blocks high-risk IP addresses with `iptables`, and sends an email alert. It uses only the Python standard library.
 
+## Demo
+
+https://github.com/user-attachments/assets/f3903368-6acd-42a2-b6b4-cd52a1d5cb08
+
+A burst of requests from a test IP is scored as high risk, the IP is banned with `iptables`, a Slack alert arrives and the Grafana panels update.
+
+> **Note:** the demo shows my deployed version. Its Slack, Prometheus and Grafana integration is not in this repository yet. The code here sends email alerts.
+
 ## Why I built this
 
 Managed services such as AWS WAF and Cloudflare protect applications far better than a small local script, and this project is not meant to replace them. I built it to understand log parsing, sliding windows, risk scoring, firewall automation and failure handling.
@@ -175,9 +183,6 @@ cat /var/lib/nginx-threat-monitor/bans.log
 - **Fixed rules:** thresholds do not adapt to a site's normal traffic.
 
 ## Roadmap
-
-- [ ] Prometheus metrics and a Grafana dashboard
-- [ ] Slack alerts
 - [ ] IP geolocation with MaxMind GeoLite2
 - [ ] Dockerfile with least-privilege settings
 - [ ] GitHub Actions for tests and linting
